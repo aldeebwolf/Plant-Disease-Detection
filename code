@@ -75,7 +75,7 @@ class PlantDiseaseApp:
 
         tk.Label(
             title_frame,
-            text="Plant Disease Detection System\nLeaf Image Analysis\nPlantVillage Dataset (38 Classes)",
+            text="Plant Disease Detection System\nLeaf Image Analysis\nPlantVillage Dataset (38 Classes)\nDesigned by Ahssin Aldeeb",
             font=('Arial', 24, 'bold'),
             bg=self.colors['primary'], fg='white', pady=20
         ).pack()
@@ -84,7 +84,7 @@ class PlantDiseaseApp:
         content.pack(fill='both', expand=True, padx=40, pady=20)
 
         welcome = (
-            "Welcome to the Plant Disease Detection System!\n\n"
+            "Welcome to the Plant Disease Detection System designed by Ahssin Aldeeb!\n\n"
             "Select your Preprocessed_PlantVillage_Dataset folder containing 38 disease/healthy class subfolders.\n"
             "The system extracts color, texture, shape and edge features from leaf images and trains a "
             "classical machine learning classifier (Random Forest, SVM, Gradient Boosting, KNN).\n\n"
