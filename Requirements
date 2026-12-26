@@ -1,0 +1,1 @@
+pip install pandas numpy matplotlib pillow scikit-learn opencv-python scikit-image joblib seaborn
