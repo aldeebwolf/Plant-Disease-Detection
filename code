@@ -1,0 +1,755 @@
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from PIL import Image, ImageTk
+import joblib
+import os
+import cv2
+
+# Machine Learning Libraries (No TensorFlow / No PyTorch)
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.svm import SVC
+from sklearn.neighbors import KNeighborsClassifier
+
+# Image Processing Libraries
+from skimage.feature import local_binary_pattern, graycomatrix, graycoprops, hog
+from skimage.transform import resize
+from skimage import filters
+
+import warnings
+warnings.filterwarnings('ignore')
+
+
+class PlantDiseaseApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Plant Disease Detection System - PlantVillage Dataset")
+        self.root.geometry("1400x900")
+        self.root.configure(bg='#f0f8ff')
+
+        self.all_data = None
+        self.model = None
+        self.scaler = StandardScaler()
+        self.label_encoder = LabelEncoder()
+        self.is_trained = False
+        self.accuracy = 0
+        self.feature_names = []
+        self.current_image_path = None
+        self.extracted_features = {}
+        self.class_names = []
+
+        self.colors = {
+            'bg': '#f0f8ff',
+            'primary': '#2c3e50',
+            'secondary': '#3498db',
+            'accent': '#e74c3c',
+            'success': '#2ecc71',
+            'text': '#2c3e50'
+        }
+
+        self.setup_ui()
+
+    def setup_ui(self):
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill='both', expand=True, padx=10, pady=10)
+
+        self.setup_home_tab()
+        self.setup_data_tab()
+        self.setup_training_tab()
+        self.setup_analysis_tab()
+        self.setup_results_tab()
+
+    # ---------------- HOME ----------------
+    def setup_home_tab(self):
+        self.home_tab = tk.Frame(self.notebook, bg=self.colors['bg'])
+        self.notebook.add(self.home_tab, text="Home")
+
+        title_frame = tk.Frame(self.home_tab, bg=self.colors['primary'])
+        title_frame.pack(fill='x', pady=(0, 20))
+
+        tk.Label(
+            title_frame,
+            text="Plant Disease Detection System\nLeaf Image Analysis\nPlantVillage Dataset (38 Classes)",
+            font=('Arial', 24, 'bold'),
+            bg=self.colors['primary'], fg='white', pady=20
+        ).pack()
+
+        content = tk.Frame(self.home_tab, bg=self.colors['bg'])
+        content.pack(fill='both', expand=True, padx=40, pady=20)
+
+        welcome = (
+            "Welcome to the Plant Disease Detection System!\n\n"
+            "Select your Preprocessed_PlantVillage_Dataset folder containing 38 disease/healthy class subfolders.\n"
+            "The system extracts color, texture, shape and edge features from leaf images and trains a "
+            "classical machine learning classifier (Random Forest, SVM, Gradient Boosting, KNN).\n\n"
+            "Workflow:\n"
+            "  1. Dataset Management → Load dataset folder\n"
+            "  2. Model Training → Select one of 4 algorithms → Train\n"
+            "  3. Patient/Leaf Analysis → Upload a leaf image → Detect disease"
+        )
+        tk.Label(content, text=welcome, font=('Arial', 12), bg=self.colors['bg'],
+                 fg=self.colors['text'], justify='left', wraplength=1100).pack(anchor='w', pady=(0, 20))
+
+        action_frame = tk.LabelFrame(content, text="Quick Actions", font=('Arial', 15, 'bold'),
+                                     bg=self.colors['bg'], fg=self.colors['primary'], padx=20, pady=20)
+        action_frame.pack(fill='x', pady=10)
+
+        btns = tk.Frame(action_frame, bg=self.colors['bg'])
+        btns.pack()
+
+        actions = [
+            ("Load Leaf Dataset", self.go_to_data_tab, self.colors['secondary']),
+            ("Train Model", self.go_to_training_tab, self.colors['success']),
+            ("Analyze Leaf Image", self.go_to_analysis_tab, self.colors['accent'])
+        ]
+        for i, (text, cmd, color) in enumerate(actions):
+            b = tk.Button(btns, text=text, font=('Arial', 13, 'bold'), bg=color, fg='white',
+                          padx=25, pady=12, command=cmd, cursor='hand2')
+            b.grid(row=0, column=i, padx=15)
+
+        stats_frame = tk.LabelFrame(content, text="System Status", font=('Arial', 15, 'bold'),
+                                    bg=self.colors['bg'], fg=self.colors['primary'], padx=20, pady=20)
+        stats_frame.pack(fill='x', pady=20)
+        self.stats_label = tk.Label(stats_frame, text="No dataset loaded.", font=('Arial', 12),
+                                    bg=self.colors['bg'], fg=self.colors['text'])
+        self.stats_label.pack()
+
+    # ---------------- DATA TAB ----------------
+    def setup_data_tab(self):
+        self.data_tab = tk.Frame(self.notebook, bg=self.colors['bg'])
+        self.notebook.add(self.data_tab, text="Dataset Management")
+
+        upload_frame = tk.LabelFrame(self.data_tab, text="Load PlantVillage Dataset",
+                                     font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                     fg=self.colors['primary'], padx=20, pady=15)
+        upload_frame.pack(fill='x', padx=20, pady=10)
+
+        tk.Button(upload_frame, text="Select Preprocessed_PlantVillage_Dataset Folder",
+                  font=('Arial', 13), bg=self.colors['secondary'], fg='white',
+                  padx=20, pady=10, command=self.load_dataset, cursor='hand2').pack(pady=5)
+
+        self.file_label = tk.Label(upload_frame, text="No dataset loaded", font=('Arial', 11),
+                                   bg=self.colors['bg'], fg=self.colors['text'])
+        self.file_label.pack(pady=8)
+
+        self.progress_var = tk.DoubleVar()
+        ttk.Progressbar(upload_frame, variable=self.progress_var, maximum=100, length=500).pack(pady=8)
+
+        self.dataset_info = tk.Text(upload_frame, height=6, font=('Courier', 9), bg='white')
+        self.dataset_info.pack(fill='x', pady=5)
+
+        feat_frame = tk.LabelFrame(self.data_tab, text="Extracted Features Preview",
+                                   font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                   fg=self.colors['primary'], padx=20, pady=15)
+        feat_frame.pack(fill='both', expand=True, padx=20, pady=10)
+
+        columns = ("Feature", "Mean", "Std", "Min", "Max")
+        self.features_tree = ttk.Treeview(feat_frame, columns=columns, show="headings", height=12)
+        for c in columns:
+            self.features_tree.heading(c, text=c)
+            self.features_tree.column(c, width=160)
+        vsb = ttk.Scrollbar(feat_frame, orient="vertical", command=self.features_tree.yview)
+        self.features_tree.configure(yscrollcommand=vsb.set)
+        self.features_tree.pack(side='left', fill='both', expand=True)
+        vsb.pack(side='right', fill='y')
+
+    # ---------------- TRAINING TAB ----------------
+    def setup_training_tab(self):
+        self.training_tab = tk.Frame(self.notebook, bg=self.colors['bg'])
+        self.notebook.add(self.training_tab, text="Model Training")
+
+        controls = tk.LabelFrame(self.training_tab, text="Training Controls",
+                                 font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                 fg=self.colors['primary'], padx=20, pady=15)
+        controls.pack(fill='x', padx=20, pady=10)
+
+        tk.Label(controls, text="Select Algorithm:", font=('Arial', 12),
+                 bg=self.colors['bg']).grid(row=0, column=0, padx=10, pady=8, sticky='w')
+
+        self.algo_var = tk.StringVar(value="Random Forest")
+        algorithms = ["Random Forest", "Support Vector Machine", "Gradient Boosting", "K-Nearest Neighbors"]
+        ttk.Combobox(controls, textvariable=self.algo_var, values=algorithms,
+                     state="readonly", width=22).grid(row=0, column=1, padx=10, pady=8)
+
+        tk.Label(controls, text="Train/Test Split:", font=('Arial', 12),
+                 bg=self.colors['bg']).grid(row=1, column=0, padx=10, pady=8, sticky='w')
+
+        self.split_var = tk.StringVar(value="80% Train / 20% Validation")
+        splits = ["80% Train / 20% Validation", "70% Train / 30% Validation"]
+        ttk.Combobox(controls, textvariable=self.split_var, values=splits,
+                     state="readonly", width=22).grid(row=1, column=1, padx=10, pady=8)
+
+        tk.Button(controls, text="Train Model on Leaf Images", font=('Arial', 13, 'bold'),
+                  bg=self.colors['success'], fg='white', padx=25, pady=10,
+                  command=self.train_model, cursor='hand2').grid(row=0, column=2, rowspan=2, padx=25)
+
+        self.training_status = tk.Label(controls, text="No model trained yet",
+                                        font=('Arial', 11), bg=self.colors['bg'])
+        self.training_status.grid(row=2, column=0, columnspan=3, pady=8)
+
+        results_frame = tk.LabelFrame(self.training_tab, text="Training Results",
+                                      font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                      fg=self.colors['primary'], padx=20, pady=15)
+        results_frame.pack(fill='both', expand=True, padx=20, pady=10)
+
+        self.results_text = tk.Text(results_frame, height=16, font=('Courier', 10), bg='white')
+        self.results_text.pack(fill='both', expand=True)
+
+        tk.Button(results_frame, text="Save Trained Model (.pkl)", font=('Arial', 12),
+                  bg=self.colors['secondary'], fg='white', padx=20, pady=6,
+                  command=self.save_model, cursor='hand2').pack(pady=8)
+
+    # ---------------- ANALYSIS TAB ----------------
+    def setup_analysis_tab(self):
+        self.analysis_tab = tk.Frame(self.notebook, bg=self.colors['bg'])
+        self.notebook.add(self.analysis_tab, text="Leaf Analysis")
+
+        main = tk.Frame(self.analysis_tab, bg=self.colors['bg'])
+        main.pack(fill='both', expand=True, padx=20, pady=10)
+
+        left = tk.LabelFrame(main, text="Leaf Image", font=('Arial', 15, 'bold'),
+                             bg=self.colors['bg'], fg=self.colors['primary'], padx=15, pady=15)
+        left.pack(side='left', fill='both', expand=True, padx=(0, 10))
+
+        tk.Button(left, text="Upload Leaf Image", font=('Arial', 13),
+                  bg=self.colors['secondary'], fg='white', padx=20, pady=10,
+                  command=self.upload_leaf_image, cursor='hand2').pack(pady=8)
+
+        self.leaf_image_label = tk.Label(left, text="No leaf image uploaded",
+                                         font=('Arial', 12), bg='white',
+                                         width=40, height=20, relief='solid', bd=2)
+        self.leaf_image_label.pack(fill='both', expand=True, pady=8)
+
+        right = tk.LabelFrame(main, text="Feature Extraction & Detection",
+                              font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                              fg=self.colors['primary'], padx=15, pady=15)
+        right.pack(side='right', fill='both', expand=True, padx=(10, 0))
+
+        tk.Label(right, text="Extracted Leaf Features:", font=('Arial', 13, 'bold'),
+                 bg=self.colors['bg']).pack(anchor='w')
+
+        self.features_display = tk.Text(right, height=16, font=('Courier', 10), bg='white')
+        self.features_display.pack(fill='both', expand=True, pady=8)
+
+        tk.Button(right, text="Detect Plant Disease", font=('Arial', 13, 'bold'),
+                  bg=self.colors['accent'], fg='white', padx=25, pady=10,
+                  command=self.analyze_leaf_image, cursor='hand2').pack(pady=8)
+
+        self.analysis_status = tk.Label(right, text="Ready for analysis",
+                                        font=('Arial', 11), bg=self.colors['bg'])
+        self.analysis_status.pack()
+
+    # ---------------- RESULTS TAB ----------------
+    def setup_results_tab(self):
+        self.results_tab = tk.Frame(self.notebook, bg=self.colors['bg'])
+        self.notebook.add(self.results_tab, text="Diagnosis Results")
+
+        results_display = tk.LabelFrame(self.results_tab, text="Plant Disease Diagnosis",
+                                        font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                        fg=self.colors['primary'], padx=20, pady=15)
+        results_display.pack(fill='both', expand=True, padx=20, pady=10)
+
+        self.result_text = tk.Text(results_display, height=10, font=('Arial', 13),
+                                   bg='white', wrap='word')
+        self.result_text.pack(fill='both', expand=True, pady=8)
+
+        viz_frame = tk.LabelFrame(self.results_tab, text="Visualizations",
+                                  font=('Arial', 15, 'bold'), bg=self.colors['bg'],
+                                  fg=self.colors['primary'], padx=20, pady=15)
+        viz_frame.pack(fill='both', expand=True, padx=20, pady=10)
+
+        self.fig, self.ax = plt.subplots(2, 2, figsize=(12, 8))
+        self.fig.patch.set_facecolor(self.colors['bg'])
+        self.canvas = FigureCanvasTkAgg(self.fig, master=viz_frame)
+        self.canvas.get_tk_widget().pack(fill='both', expand=True)
+
+        tk.Button(results_display, text="Clear Results", font=('Arial', 12),
+                  bg=self.colors['secondary'], fg='white', padx=20, pady=5,
+                  command=self.clear_results, cursor='hand2').pack(pady=8)
+
+    # ---------------- NAVIGATION ----------------
+    def go_to_data_tab(self): self.notebook.select(self.data_tab)
+    def go_to_training_tab(self): self.notebook.select(self.training_tab)
+    def go_to_analysis_tab(self): self.notebook.select(self.analysis_tab)
+
+    # ---------------- FEATURE EXTRACTION ----------------
+    def extract_leaf_features(self, image_path):
+        """Extract color, texture, shape and edge features from a leaf image"""
+        try:
+            img = cv2.imread(image_path)
+            if img is None:
+                return None
+
+            img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            img_gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+            # Resize for consistency
+            img_rgb = cv2.resize(img_rgb, (256, 256))
+            img_gray = cv2.resize(img_gray, (256, 256))
+
+            # HSV for color analysis (important for disease spots/yellowing)
+            img_hsv = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2HSV)
+
+            features = {}
+
+            # 1. Color statistics (RGB + HSV)
+            for i, ch in enumerate(['r', 'g', 'b']):
+                features[f'{ch}_mean'] = np.mean(img_rgb[:, :, i])
+                features[f'{ch}_std'] = np.std(img_rgb[:, :, i])
+            for i, ch in enumerate(['h', 's', 'v']):
+                features[f'{ch}_mean'] = np.mean(img_hsv[:, :, i])
+                features[f'{ch}_std'] = np.std(img_hsv[:, :, i])
+
+            # Color histograms (HSV)
+            for i, ch in enumerate(['h', 's', 'v']):
+                hist, _ = np.histogram(img_hsv[:, :, i].flatten(), bins=16, range=(0, 256))
+                hist = hist / (hist.sum() + 1e-10)
+                for j, val in enumerate(hist[:8]):
+                    features[f'{ch}_hist_{j}'] = val
+
+            # 2. Grayscale intensity features
+            features['gray_mean'] = np.mean(img_gray)
+            features['gray_std'] = np.std(img_gray)
+            features['gray_min'] = np.min(img_gray)
+            features['gray_max'] = np.max(img_gray)
+            features['gray_median'] = np.median(img_gray)
+            features['gray_range'] = features['gray_max'] - features['gray_min']
+            features['gray_skew'] = pd.Series(img_gray.flatten()).skew()
+            features['gray_kurtosis'] = pd.Series(img_gray.flatten()).kurtosis()
+
+            # 3. GLCM texture features (disease spots / necrosis texture)
+            quant = (img_gray / 16).astype(np.uint8)
+            glcm = graycomatrix(quant, distances=[1, 2, 3], angles=[0, np.pi / 4, np.pi / 2, 3 * np.pi / 4],
+                                levels=16, symmetric=True, normed=True)
+            for prop in ['contrast', 'dissimilarity', 'homogeneity', 'energy', 'correlation']:
+                vals = graycoprops(glcm, prop).flatten()
+                features[f'glcm_{prop}_mean'] = np.mean(vals)
+                features[f'glcm_{prop}_std'] = np.std(vals)
+
+            # 4. LBP texture features
+            radius = 3
+            n_points = 8 * radius
+            lbp = local_binary_pattern(img_gray, n_points, radius, method='uniform')
+            lbp_hist, _ = np.histogram(lbp.ravel(), bins=np.arange(0, n_points + 3), density=True)
+            for i, val in enumerate(lbp_hist[:10]):
+                features[f'lbp_bin_{i}'] = val
+            features['lbp_mean'] = np.mean(lbp)
+            features['lbp_std'] = np.std(lbp)
+
+            # 5. Edge features (lesion boundaries)
+            edges = cv2.Canny(img_gray, 50, 150)
+            features['edge_density'] = np.sum(edges > 0) / edges.size
+
+            # 6. HOG features (leaf shape / lesion shape)
+            fd, _ = hog(img_gray, orientations=9, pixels_per_cell=(8, 8),
+                        cells_per_block=(2, 2), visualize=True)
+            features['hog_mean'] = np.mean(fd)
+            features['hog_std'] = np.std(fd)
+            features['hog_max'] = np.max(fd)
+            features['hog_min'] = np.min(fd)
+
+            # 7. Otsu segmentation + lesion/shape features
+            thresh = cv2.threshold(img_gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+            kernel = np.ones((3, 3), np.uint8)
+            thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=2)
+            thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=2)
+            contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+            if contours:
+                largest = max(contours, key=cv2.contourArea)
+                area = cv2.contourArea(largest)
+                perimeter = cv2.arcLength(largest, True)
+                features['num_regions'] = len(contours)
+                features['largest_area'] = area
+                features['largest_perimeter'] = perimeter
+                features['circularity'] = 4 * np.pi * area / (perimeter ** 2) if perimeter > 0 else 0
+                hull = cv2.convexHull(largest)
+                hull_area = cv2.contourArea(hull)
+                features['convexity'] = area / hull_area if hull_area > 0 else 0
+                x, y, w, h = cv2.boundingRect(largest)
+                features['aspect_ratio'] = w / h if h > 0 else 0
+                features['rectangularity'] = area / (w * h) if w * h > 0 else 0
+            else:
+                for k in ['num_regions', 'largest_area', 'largest_perimeter',
+                          'circularity', 'convexity', 'aspect_ratio', 'rectangularity']:
+                    features[k] = 0
+
+            # 8. Gabor filter features
+            gabor_vals = []
+            for theta in [0, np.pi / 4, np.pi / 2, 3 * np.pi / 4]:
+                for freq in [0.1, 0.3]:
+                    real, _ = filters.gabor(img_gray, frequency=freq, theta=theta)
+                    gabor_vals.extend([np.mean(real), np.std(real)])
+            for i, val in enumerate(gabor_vals[:8]):
+                features[f'gabor_{i}'] = val
+
+            # 9. Statistical / histogram entropy
+            hist_gray, _ = np.histogram(img_gray.flatten(), bins=32, range=(0, 255))
+            hist_gray = hist_gray / (hist_gray.sum() + 1e-10)
+            features['entropy'] = -np.sum(hist_gray * np.log2(hist_gray + 1e-10))
+            features['energy'] = np.sum(hist_gray ** 2)
+
+            return features
+        except Exception as e:
+            print(f"Feature extraction error: {e}")
+            return None
+
+    # ---------------- DATASET LOADING ----------------
+    def load_dataset(self):
+        folder_path = filedialog.askdirectory(
+            title="Select Preprocessed_PlantVillage_Dataset Folder")
+        if not folder_path:
+            return
+
+        try:
+            # Read class subfolders (ignore .csv files)
+            subfolders = sorted([
+                d for d in os.listdir(folder_path)
+                if os.path.isdir(os.path.join(folder_path, d))
+            ])
+            if not subfolders:
+                messagebox.showwarning("No Classes", "No class subfolders found.")
+                return
+
+            self.class_names = subfolders
+            self.dataset_info.delete(1.0, tk.END)
+            self.dataset_info.insert(1.0, f"Scanning {len(subfolders)} classes...\n")
+
+            # Count total images
+            total_imgs = 0
+            class_file_map = {}
+            for cls in subfolders:
+                cls_dir = os.path.join(folder_path, cls)
+                files = [f for f in os.listdir(cls_dir)
+                         if f.lower().endswith(('.jpg', '.jpeg', '.png', '.bmp', '.webp'))]
+                class_file_map[cls] = files
+                total_imgs += len(files)
+
+            if total_imgs == 0:
+                messagebox.showwarning("No Images", "No image files found.")
+                return
+
+            all_features, labels, paths = [], [], []
+            processed = 0
+
+            for cls in subfolders:
+                cls_dir = os.path.join(folder_path, cls)
+                for fname in class_file_map[cls]:
+                    img_path = os.path.join(cls_dir, fname)
+                    feats = self.extract_leaf_features(img_path)
+                    if feats:
+                        all_features.append(feats)
+                        labels.append(cls)
+                        paths.append(img_path)
+
+                    processed += 1
+                    self.progress_var.set((processed / total_imgs) * 100)
+                    self.file_label.config(
+                        text=f"Processing {processed}/{total_imgs} images...")
+                    self.root.update_idletasks()
+
+            df = pd.DataFrame(all_features)
+            df['disease_class'] = labels
+            df['image_path'] = paths
+
+            self.all_data = df
+            self.feature_names = [c for c in df.columns
+                                  if c not in ['disease_class', 'image_path']]
+
+            # Update feature preview
+            for item in self.features_tree.get_children():
+                self.features_tree.delete(item)
+            for feat in self.feature_names[:25]:
+                self.features_tree.insert('', 'end', values=(
+                    feat, f"{df[feat].mean():.4f}", f"{df[feat].std():.4f}",
+                    f"{df[feat].min():.4f}", f"{df[feat].max():.4f}"
+                ))
+
+            self.stats_label.config(
+                text=f"Dataset loaded: {len(df)} images across {len(subfolders)} classes\n"
+                     f"Features extracted: {len(self.feature_names)}")
+            self.file_label.config(text=f"Loaded: {os.path.basename(folder_path)}")
+            messagebox.showinfo("Success",
+                                f"Loaded {len(df)} images\nClasses: {len(subfolders)}\n"
+                                f"Features: {len(self.feature_names)}")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to load dataset: {e}")
+
+    # ---------------- TRAINING ----------------
+    def train_model(self):
+        if self.all_data is None:
+            messagebox.showwarning("No Data", "Load the dataset first!")
+            return
+
+        try:
+            X = self.all_data[self.feature_names]
+            y = self.all_data['disease_class']
+
+            test_size = 0.2 if "80%" in self.split_var.get() else 0.3
+            X_train, X_val, y_train, y_val = train_test_split(
+                X, y, test_size=test_size, random_state=42, stratify=y)
+
+            y_train_enc = self.label_encoder.fit_transform(y_train)
+            y_val_enc = self.label_encoder.transform(y_val)
+
+            X_train_s = self.scaler.fit_transform(X_train)
+            X_val_s = self.scaler.transform(X_val)
+
+            algo = self.algo_var.get()
+            if algo == "Random Forest":
+                self.model = RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1)
+            elif algo == "Support Vector Machine":
+                self.model = SVC(probability=True, random_state=42)
+            elif algo == "Gradient Boosting":
+                self.model = GradientBoostingClassifier(n_estimators=150, random_state=42)
+            elif algo == "K-Nearest Neighbors":
+                self.model = KNeighborsClassifier(n_neighbors=5)
+
+            self.training_status.config(text="Training model...")
+            self.root.update()
+
+            self.model.fit(X_train_s, y_train_enc)
+            y_pred = self.model.predict(X_val_s)
+            self.accuracy = accuracy_score(y_val_enc, y_pred)
+
+            # Cross-validation
+            cv_scores = cross_val_score(self.model, X_train_s, y_train_enc, cv=3)
+
+            target_names = self.label_encoder.classes_
+            report = classification_report(y_val_enc, y_pred, target_names=target_names, zero_division=0)
+            cm = confusion_matrix(y_val_enc, y_pred)
+
+            out = "PLANT DISEASE DETECTION - TRAINING RESULTS\n" + "=" * 60 + "\n\n"
+            out += f"Algorithm: {algo}\n"
+            out += f"Classes: {len(target_names)}\n"
+            out += f"Train samples: {len(X_train)} | Validation samples: {len(X_val)}\n\n"
+            out += f"Validation Accuracy: {self.accuracy:.4f}\n"
+            out += f"Cross-Validation Mean: {cv_scores.mean():.4f} (+/- {cv_scores.std()*2:.4f})\n\n"
+            out += "Classification Report:\n" + report + "\n"
+            out += "Confusion Matrix:\n" + str(cm) + "\n"
+
+            if hasattr(self.model, 'feature_importances_'):
+                imp = self.model.feature_importances_
+                top_idx = np.argsort(imp)[::-1][:10]
+                out += "\nTop 10 Important Features:\n"
+                for i, idx in enumerate(top_idx):
+                    out += f"{i+1}. {self.feature_names[idx]}: {imp[idx]:.4f}\n"
+
+            self.results_text.delete(1.0, tk.END)
+            self.results_text.insert(1.0, out)
+            self.training_status.config(
+                text=f"Trained! Validation Accuracy: {self.accuracy:.2%}", fg='green')
+            self.is_trained = True
+            messagebox.showinfo("Training Complete",
+                                f"Model trained with {self.accuracy:.2%} accuracy")
+        except Exception as e:
+            self.training_status.config(text=f"Training failed: {e}", fg='red')
+            messagebox.showerror("Training Error", str(e))
+
+    def save_model(self):
+        if self.model is None:
+            messagebox.showwarning("No Model", "Train a model first!")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Save Model", defaultextension=".pkl",
+            filetypes=[("Pickle files", "*.pkl")])
+        if path:
+            try:
+                joblib.dump({
+                    'model': self.model,
+                    'scaler': self.scaler,
+                    'label_encoder': self.label_encoder,
+                    'accuracy': self.accuracy,
+                    'feature_names': self.feature_names,
+                }, path)
+                messagebox.showinfo("Saved", f"Model saved to {path}")
+            except Exception as e:
+                messagebox.showerror("Error", str(e))
+
+    # ---------------- ANALYSIS ----------------
+    def upload_leaf_image(self):
+        path = filedialog.askopenfilename(
+            title="Select Leaf Image",
+            filetypes=[("Image files", "*.jpg *.jpeg *.png *.bmp *.webp")])
+        if not path:
+            return
+        try:
+            img = Image.open(path)
+            img.thumbnail((400, 400))
+            photo = ImageTk.PhotoImage(img)
+            self.leaf_image_label.config(image=photo, text="")
+            self.leaf_image_label.image = photo
+
+            self.analysis_status.config(text="Extracting features...", fg='blue')
+            self.root.update()
+
+            feats = self.extract_leaf_features(path)
+            if feats:
+                self.extracted_features = feats
+                self.current_image_path = path
+
+                txt = "EXTRACTED LEAF FEATURES\n" + "=" * 40 + "\n\n"
+                groups = {
+                    'Color (RGB/HSV)': [k for k in feats if k.startswith(('r_', 'g_', 'b_', 'h_', 's_', 'v_'))],
+                    'GLCM Texture': [k for k in feats if k.startswith('glcm_')],
+                    'LBP Texture': [k for k in feats if k.startswith('lbp_')],
+                    'Shape/Lesion': ['num_regions', 'largest_area', 'largest_perimeter',
+                                     'circularity', 'convexity', 'aspect_ratio', 'rectangularity'],
+                    'Edges/HOG': [k for k in feats if 'edge' in k or 'hog' in k],
+                    'Gabor/Stat': [k for k in feats if k.startswith('gabor_') or k in ('entropy', 'energy')],
+                }
+                for grp, keys in groups.items():
+                    if keys:
+                        txt += f"\n{grp}:\n" + "-" * 25 + "\n"
+                        for k in keys[:10]:
+                            if k in feats:
+                                txt += f"{k}: {feats[k]:.4f}\n"
+                self.features_display.delete(1.0, tk.END)
+                self.features_display.insert(1.0, txt)
+                self.analysis_status.config(text="Leaf image loaded.", fg='green')
+            else:
+                messagebox.showerror("Error", "Feature extraction failed.")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to load image: {e}")
+
+    def analyze_leaf_image(self):
+        if not self.is_trained:
+            messagebox.showwarning("No Model", "Train a model first!")
+            return
+        if not self.extracted_features:
+            messagebox.showwarning("No Image", "Upload a leaf image first!")
+            return
+
+        try:
+            vec = []
+            for feat in self.feature_names:
+                if feat in self.extracted_features:
+                    vec.append(self.extracted_features[feat])
+                elif feat in self.all_data.columns:
+                    vec.append(self.all_data[feat].mean())
+                else:
+                    vec.append(0)
+
+            X_new = np.array(vec).reshape(1, -1)
+            X_new_s = self.scaler.transform(X_new)
+
+            pred = self.model.predict(X_new_s)
+            probs = self.model.predict_proba(X_new_s)[0]
+            diagnosis = self.label_encoder.inverse_transform(pred)[0]
+            class_names = self.label_encoder.classes_
+            confidence = max(probs) * 100
+
+            result = "PLANT DISEASE DIAGNOSIS\n" + "=" * 50 + "\n\n"
+            result += f"Detected Class: {diagnosis}\n"
+            result += f"Confidence: {confidence:.1f}%\n\n"
+            result += "Probability Distribution (Top 10):\n"
+
+            pairs = list(zip(class_names, probs))
+            pairs.sort(key=lambda x: x[1], reverse=True)
+            for name, p in pairs[:10]:
+                marker = "  <-- Detected" if name == diagnosis else ""
+                result += f"  {name}: {p*100:.2f}%{marker}\n"
+
+            result += "\nInterpretation:\n"
+            result += f"  Class name format: Crop___Disease_or_healthy\n"
+            if "healthy" in diagnosis.lower():
+                result += "  Status: Healthy leaf tissue detected.\n"
+            else:
+                result += "  Status: Disease symptoms detected.\n"
+                result += "  Recommendation: Isolate affected plants and consult agricultural guidelines.\n"
+
+            self.result_text.delete(1.0, tk.END)
+            self.result_text.insert(1.0, result)
+
+            self.update_visualizations(probs, class_names, diagnosis)
+            self.notebook.select(self.results_tab)
+            self.analysis_status.config(
+                text=f"Done. {diagnosis} ({confidence:.1f}%)", fg='green')
+        except Exception as e:
+            messagebox.showerror("Error", f"Analysis failed: {e}")
+
+    def update_visualizations(self, probs, class_names, diagnosis):
+        for ax in self.ax.flatten():
+            ax.clear()
+
+        # 1. Top 10 probabilities
+        ax1 = self.ax[0, 0]
+        pairs = sorted(zip(class_names, probs), key=lambda x: x[1], reverse=True)[:10]
+        names = [p[0].replace("___", "\n").replace("_", " ") for p in pairs]
+        vals = [p[1] for p in pairs]
+        colors = ['#e74c3c' if p[0] == diagnosis else '#3498db' for p in pairs]
+        ax1.barh(range(len(names)), vals, color=colors)
+        ax1.set_yticks(range(len(names)))
+        ax1.set_yticklabels(names, fontsize=7)
+        ax1.invert_yaxis()
+        ax1.set_title("Top 10 Class Probabilities", fontsize=12, fontweight='bold')
+        ax1.set_xlim(0, 1)
+
+        # 2. Feature importance
+        ax2 = self.ax[0, 1]
+        if hasattr(self.model, 'feature_importances_'):
+            imp = self.model.feature_importances_
+            idx = np.argsort(imp)[-10:]
+            top_f = [self.feature_names[i] for i in idx]
+            top_v = [imp[i] for i in idx]
+            ax2.barh(range(len(top_f)), top_v, color='#2ecc71')
+            ax2.set_yticks(range(len(top_f)))
+            ax2.set_yticklabels(top_f, fontsize=7)
+            ax2.set_title("Top 10 Features", fontsize=12, fontweight='bold')
+        else:
+            ax2.text(0.5, 0.5, "Feature importance\nnot available",
+                     ha='center', va='center')
+            ax2.set_title("Feature Importance", fontsize=12, fontweight='bold')
+
+        # 3. Confidence gauge
+        ax3 = self.ax[1, 0]
+        conf = max(probs) * 100
+        theta = np.linspace(0, 180, 100)
+        ax3.plot(0.8 * np.cos(np.radians(theta)), 0.8 * np.sin(np.radians(theta)),
+                 'lightgray', linewidth=18)
+        c_theta = np.linspace(0, conf * 180 / 100, 50)
+        color = 'green' if conf >= 80 else ('orange' if conf >= 60 else 'red')
+        ax3.plot(0.8 * np.cos(np.radians(c_theta)), 0.8 * np.sin(np.radians(c_theta)),
+                 color, linewidth=18)
+        ax3.text(0, -0.2, f"{conf:.1f}%", ha='center', fontsize=18, fontweight='bold')
+        ax3.set_xlim(-1, 1); ax3.set_ylim(0, 1); ax3.axis('off')
+        ax3.set_title("Confidence", fontsize=12, fontweight='bold')
+
+        # 4. Probability pie (top 5 + others)
+        ax4 = self.ax[1, 1]
+        top5 = pairs[:5]
+        others = sum(p[1] for p in pairs[5:])
+        pie_vals = [p[1] for p in top5] + ([others] if others > 0 else [])
+        pie_labels = [p[0].split("___")[-1].replace("_", " ")[:15] for p in top5]
+        if others > 0:
+            pie_labels.append("Others")
+        ax4.pie(pie_vals, labels=pie_labels, autopct='%1.1f%%', textprops={'fontsize': 7})
+        ax4.set_title("Prediction Distribution", fontsize=12, fontweight='bold')
+
+        self.fig.tight_layout()
+        self.canvas.draw()
+
+    def clear_results(self):
+        self.result_text.delete(1.0, tk.END)
+        for ax in self.ax.flatten():
+            ax.clear()
+        self.canvas.draw()
+        self.extracted_features = {}
+        self.current_image_path = None
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = PlantDiseaseApp(root)
+    root.update_idletasks()
+    w, h = root.winfo_width(), root.winfo_height()
+    x = (root.winfo_screenwidth() // 2) - (w // 2)
+    y = (root.winfo_screenheight() // 2) - (h // 2)
+    root.geometry(f'{w}x{h}+{x}+{y}')
+    root.mainloop()
